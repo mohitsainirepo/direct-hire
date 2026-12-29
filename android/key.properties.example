@@ -1,0 +1,4 @@
+storePassword=CHANGE_ME
+keyPassword=CHANGE_ME
+keyAlias=directhire_release
+storeFile=/absolute/path/to/directhire-release.jks

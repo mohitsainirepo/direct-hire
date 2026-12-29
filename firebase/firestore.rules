@@ -1,0 +1,169 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function userRole() {
+      return userData().role;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && userData().status != 'suspended';
+    }
+
+    // Future React Admin Panel roles: owner 'admin' and operations 'staff'
+    function isAdmin() {
+      return isSignedIn() && userRole() == 'admin';
+    }
+
+    function isAdminOrStaff() {
+      return isSignedIn() && (userRole() == 'admin' || userRole() == 'staff');
+    }
+
+    function isEmployer() {
+      return isActiveUser() && userRole() == 'employer';
+    }
+
+    function isJobSeeker() {
+      return isActiveUser() && userRole() == 'job_seeker';
+    }
+
+    // Users & Profiles
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdminOrStaff());
+
+      // Self-signup can ONLY assign 'job_seeker' or 'employer' (never admin/staff)
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role in ['job_seeker', 'employer']
+        && request.resource.data.verified == false
+        && request.resource.data.status == 'active';
+
+      // Users can edit their own profile but cannot escalate role, verified, or status
+      allow update: if isAdminOrStaff()
+        || (
+          isSignedIn()
+          && request.auth.uid == uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.verified == resource.data.verified
+          && request.resource.data.status == resource.data.status
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // Jobs posted by employers, moderated/featured by admin & staff
+    match /jobs/{jobId} {
+      allow read: if isSignedIn();
+      allow create: if isEmployer()
+        && request.resource.data.employerId == request.auth.uid
+        && request.resource.data.status in ['open', 'pending_review']
+        && request.resource.data.featured == false;
+      allow update: if isAdminOrStaff()
+        || (
+          isEmployer()
+          && resource.data.employerId == request.auth.uid
+          && request.resource.data.employerId == resource.data.employerId
+          && request.resource.data.featured == resource.data.featured
+        )
+        // Allow job seekers to atomically increment applicantsCount when applying
+        || (
+          isJobSeeker()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['applicantsCount', 'updatedAt'])
+          && request.resource.data.applicantsCount == resource.data.applicantsCount + 1
+        );
+      allow delete: if isAdminOrStaff()
+        || (isEmployer() && resource.data.employerId == request.auth.uid);
+    }
+
+    // Job Applications
+    match /applications/{applicationId} {
+      allow read: if isAdminOrStaff()
+        || (isSignedIn() && resource.data.seekerId == request.auth.uid)
+        || (isSignedIn() && resource.data.employerId == request.auth.uid);
+
+      allow create: if isJobSeeker()
+        && request.resource.data.seekerId == request.auth.uid
+        && request.resource.data.status == 'submitted';
+
+      allow update: if isAdminOrStaff()
+        // Employers can review/shortlist/hire/reject & add notes
+        || (
+          isEmployer()
+          && resource.data.employerId == request.auth.uid
+          && request.resource.data.seekerId == resource.data.seekerId
+          && request.resource.data.jobId == resource.data.jobId
+        )
+        // Seekers can only withdraw their own application
+        || (
+          isJobSeeker()
+          && resource.data.seekerId == request.auth.uid
+          && request.resource.data.status == 'withdrawn'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'updatedAt'])
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // Direct Employer <-> Job Seeker Conversations
+    match /conversations/{conversationId} {
+      allow read: if isAdminOrStaff()
+        || (isSignedIn() && resource.data.employerId == request.auth.uid)
+        || (isSignedIn() && resource.data.seekerId == request.auth.uid);
+
+      allow create: if isActiveUser()
+        && (
+          request.resource.data.employerId == request.auth.uid
+          || request.resource.data.seekerId == request.auth.uid
+        );
+
+      allow update: if isAdminOrStaff()
+        || (isSignedIn() && resource.data.employerId == request.auth.uid)
+        || (isSignedIn() && resource.data.seekerId == request.auth.uid);
+
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isAdminOrStaff()
+          || (
+            isSignedIn()
+            && (
+              get(/databases/$(database)/documents/conversations/$(conversationId)).data.employerId == request.auth.uid
+              || get(/databases/$(database)/documents/conversations/$(conversationId)).data.seekerId == request.auth.uid
+            )
+          );
+        allow create: if isActiveUser()
+          && request.resource.data.senderId == request.auth.uid
+          && (
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.employerId == request.auth.uid
+            || get(/databases/$(database)/documents/conversations/$(conversationId)).data.seekerId == request.auth.uid
+          );
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // Remote App Config (editable from future React Admin Panel for maintenance & force-updates)
+    match /app_config/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Append-only Admin/Staff Audit Log
+    match /audit_logs/{logId} {
+      allow read: if isAdminOrStaff();
+      allow create: if isAdminOrStaff()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.timestamp == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
