@@ -1,0 +1,7 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0",
+  "apkUrl": "https://raw.githubusercontent.com/mohitsainirepo/direct-hire/releases/direct-hire-latest.apk",
+  "changelog": "Initial release: Direct Employer & Job Seeker app with search/filters, direct applications, chat, Demo Mode, Firebase schema ready for React Admin Panel, and in-app auto-updater.",
+  "forceUpdate": false
+}
